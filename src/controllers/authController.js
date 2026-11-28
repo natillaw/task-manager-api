@@ -1,78 +1,72 @@
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
+const env = require('../config/env');
 const prisma = require('../config/prisma');
+const AppError = require('../utils/AppError');
+const { signToken } = require('../middleware/auth');
+
+// Hash de relleno para que login tarde parecido exista o no el usuario (evita enumerar emails por tiempo).
+const DUMMY_HASH = bcrypt.hashSync('no-existe', 4);
+
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name });
 
 async function register(req, res) {
-  const { email, password, name, organizationName } = req.body;
+  const { email, password, name, organizationName } = req.valid.body;
+  const hashed = await bcrypt.hash(password, env.BCRYPT_ROUNDS);
 
-  if (!email || !password || !name || !organizationName) {
-    return res.status(400).json({ error: 'Faltan campos requeridos' });
-  }
+  const exists = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+  if (exists) throw AppError.conflict('Ese email ya está registrado');
 
-  const hashedPassword = await bcrypt.hash(password, 10);
+  const user = await prisma.user.create({
+    data: {
+      email,
+      password: hashed,
+      name,
+      memberships: { create: { role: 'ADMIN', organization: { create: { name: organizationName } } } },
+    },
+    include: { memberships: { include: { organization: true } } },
+  });
 
-  try {
-    const user = await prisma.user.create({
-      data: {
-        email,
-        password: hashedPassword,
-        name,
-        memberships: {
-          create: {
-            role: 'ADMIN',
-            organization: {
-              create: { name: organizationName },
-            },
-          },
-        },
-      },
-      include: { memberships: { include: { organization: true } } },
-    });
-
-    res.status(201).json({
-      id: user.id,
-      email: user.email,
-      organization: user.memberships[0].organization.name,
-    });
-  } catch (err) {
-    if (err.code === 'P2002') {
-      return res.status(409).json({ error: 'Ese email ya esta registrado' });
-    }
-    console.error(err);
-    res.status(500).json({ error: 'Error al registrar usuario' });
-  }
+  const membership = user.memberships[0];
+  res.status(201).json({
+    user: publicUser(user),
+    organization: { id: membership.organization.id, name: membership.organization.name, role: membership.role },
+    token: signToken({ userId: user.id, organizationId: membership.organizationId }),
+  });
 }
 
 async function login(req, res) {
-  const { email, password } = req.body;
+  const { email, password, organizationId } = req.valid.body;
 
   const user = await prisma.user.findUnique({
     where: { email },
-    include: { memberships: true },
+    include: { memberships: { include: { organization: true }, orderBy: { createdAt: 'asc' } } },
   });
+  const matches = await bcrypt.compare(password, user ? user.password : DUMMY_HASH);
+  if (!user || !matches) throw AppError.unauthorized('Credenciales inválidas');
 
-  if (!user) {
-    return res.status(401).json({ error: 'Credenciales invalidas' });
-  }
+  if (user.memberships.length === 0) throw AppError.forbidden('Tu usuario no pertenece a ninguna organización');
+  const membership = organizationId
+    ? user.memberships.find((m) => m.organizationId === organizationId)
+    : user.memberships[0];
+  if (!membership) throw AppError.forbidden('No perteneces a esa organización');
 
-  const passwordMatches = await bcrypt.compare(password, user.password);
-  if (!passwordMatches) {
-    return res.status(401).json({ error: 'Credenciales invalidas' });
-  }
-
-  const membership = user.memberships[0];
-
-  const token = jwt.sign(
-    {
-      userId: user.id,
-      organizationId: membership.organizationId,
-      role: membership.role,
-    },
-    process.env.JWT_SECRET,
-    { expiresIn: '2h' }
-  );
-
-  res.json({ token });
+  res.json({
+    token: signToken({ userId: user.id, organizationId: membership.organizationId }),
+    user: publicUser(user),
+    organization: { id: membership.organization.id, name: membership.organization.name, role: membership.role },
+  });
 }
 
-module.exports = { register, login };
+async function me(req, res) {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.userId },
+    include: { memberships: { include: { organization: true }, orderBy: { createdAt: 'asc' } } },
+  });
+  res.json({
+    user: publicUser(user),
+    current: { organizationId: req.user.organizationId, role: req.user.role },
+    organizations: user.memberships.map((m) => ({ id: m.organizationId, name: m.organization.name, role: m.role })),
+  });
+}
+
+module.exports = { register, login, me };

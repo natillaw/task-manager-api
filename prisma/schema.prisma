@@ -1,7 +1,6 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
+// Prisma schema de Task Manager API.
+// Multi-organización: un usuario puede pertenecer a varias organizaciones (Membership),
+// y todo dato de negocio (proyectos, tareas) cuelga de una organización.
 
 generator client {
   provider = "prisma-client-js"
@@ -22,57 +21,72 @@ enum TaskStatus {
   DONE
 }
 
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
 model Organization {
   id          String       @id @default(uuid()) @db.Uuid
   name        String
+  createdAt   DateTime     @default(now())
   projects    Project[]
   memberships Membership[]
 }
 
 model User {
-  id           String       @id @default(uuid()) @db.Uuid
-  email        String       @unique
-  password     String
-  name         String
-  memberships  Membership[]
+  id            String       @id @default(uuid()) @db.Uuid
+  email         String       @unique
+  password      String
+  name          String
+  createdAt     DateTime     @default(now())
+  memberships   Membership[]
   assignedTasks Task[]
 }
 
-
 model Membership {
-  id             String       @id @default(uuid()) @db.Uuid
-  userId         String       @db.Uuid
-  organizationId String       @db.Uuid
-
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @db.Uuid
+  organizationId String         @db.Uuid
   role           MembershipRole
+  createdAt      DateTime       @default(now())
 
-  user           User         @relation(fields: [userId], references: [id])
-  organization   Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
   @@unique([userId, organizationId])
-  
+  @@index([organizationId])
 }
-
 
 model Project {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
   name           String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
 
-  organization   Organization @relation(fields: [organizationId], references: [id])
-  tasks          Task[]
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  tasks        Task[]
+
+  @@index([organizationId])
 }
 
-
-
 model Task {
-  id         String  @id @default(uuid()) @db.Uuid
-  projectId  String  @db.Uuid
-  assignedTo String? @db.Uuid
-  title      String
-  status     TaskStatus @default(PENDING)
+  id          String       @id @default(uuid()) @db.Uuid
+  projectId   String       @db.Uuid
+  assignedTo  String?      @db.Uuid
+  title       String
   description String?
+  status      TaskStatus   @default(PENDING)
+  priority    TaskPriority @default(MEDIUM)
   dueDate     DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @default(now()) @updatedAt
 
-  project    Project @relation(fields: [projectId], references: [id])
-  assignee User? @relation(fields: [assignedTo], references: [id])
+  project  Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee User?   @relation(fields: [assignedTo], references: [id], onDelete: SetNull)
+
+  @@index([projectId, status])
+  @@index([assignedTo])
 }
